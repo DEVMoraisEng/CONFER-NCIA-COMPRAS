@@ -293,6 +293,11 @@ const KEY    = "morais_sessao";                 // mesma sessão do portal (mesm
    sessionStorage daquela aba, e o botão do portal abre esta página em aba
    nova (noopener), que não herda esse sessionStorage. */
 const PORTAL_API = "https://script.google.com/macros/s/AKfycbwvMnVHZd7y5k-GP8_Dg9zkWyD2fqqH8UI4gaXsQ0iJnm9QNSsyyUhODFMyMW6BfAk/exec";
+/* 15/12/2026 — PORTAL NOVO: no endereço novo a leitura, o pareamento e o de-para vão ao Worker do portal
+   (POST /api/acao/confNf*, sessão no cabeçalho X-Sessao, IA da OpenAI com o modelo numa variável do Worker).
+   O Apps Script acima só é usado no github.io ou se o Worker mandar voltar (chave da ação em "antigo"). */
+const HOST_NOVO = "portal.moraisengenhariaeconstrucao.com";
+const ACAO_NOVA = { extrair:"confNfExtrair", parear:"confNfParear", depara_buscar:"confNfDeparaBuscar", depara_salvar:"confNfDeparaSalvar" };
 const CHAVE  = "CONFERÊNCIA DE NF";             // opção da coluna ACESSOS do banco LOGINS
 const MAX_PAG = 15;
 const PARALELO = 3;                             // páginas lidas ao mesmo tempo
@@ -342,13 +347,21 @@ function hojeBR(d){ return (d||new Date()).toLocaleString("pt-BR",{day:"2-digit"
 const MSG = {
   SESSAO_INVALIDA: "Sua sessão expirou. Entre de novo.",
   SEM_ACESSO: "Seu login não tem o acesso \""+CHAVE+"\". Peça ao ADM para liberar no banco LOGINS.",
-  SEM_CHAVE_OPENAI: "O Apps Script está sem a chave da OpenAI (propriedade OPENAI_API_KEY).",
+  SEM_CHAVE_OPENAI: "O servidor está sem a chave da OpenAI (OPENAI_API_KEY). Avise o ADM.",
+  SEM_CHAVE_IA: "O servidor está sem a chave da IA. Avise o ADM.",
+  CHAVE_IA_INVALIDA: "A chave da IA foi recusada. Avise o ADM.",
+  IA_SEM_CREDITO: "A conta da IA está sem crédito. Avise o ADM.",
+  IA_OCUPADA: "A IA está sobrecarregada agora. Tente de novo em um minuto.",
+  LEITURA_RECUSADA: "A IA se recusou a ler este arquivo.",
+  RESPOSTA_ILEGIVEL: "A IA devolveu uma resposta que não deu para ler. Tente de novo.",
+  SEM_PERMISSAO: "Seu login não tem o acesso \""+CHAVE+"\". Peça ao ADM para liberar no banco LOGINS.",
+  GRANDE_DEMAIS: "Página grande demais para enviar. Separe o arquivo em partes menores.",
   BACKEND_SEM_SESSION_SECRET: "O Apps Script está sem o SESSION_SECRET (tem que ser igual ao do portal).",
   LIMITE_ATINGIDO: "Limite de leituras das últimas 6 horas atingido para o seu login.",
   CHAVE_OPENAI_INVALIDA: "A chave da OpenAI foi recusada (revogada ou digitada errada no Apps Script).",
   OPENAI_SEM_CREDITO: "A conta da OpenAI está sem crédito.",
   OPENAI_OCUPADA: "A OpenAI está sobrecarregada agora. Tente de novo em um minuto.",
-  MODELO_INVALIDO: "O modelo configurado em OPENAI_MODELO não existe para essa chave.",
+  MODELO_INVALIDO: "O modelo de IA configurado saiu de linha ou não existe para essa chave. Avise o ADM (no portal novo: variável CONF_NF_MODELO do Worker).",
   RESPOSTA_CORTADA: "O documento é grande demais para uma leitura. Separe as páginas em mais de um arquivo.",
   ARQUIVO_VAZIO: "Não consegui tirar nada do arquivo."
 };
@@ -362,7 +375,54 @@ async function api(payload){
   await apiVaga();
   try{ return await apiDireto(payload); } finally{ apiLibera(); }
 }
+/* Sessão do portal novo: quem passou pela porta da Cloudflare recebe a sessão do /api/sessao (como nas RAS). */
+let _sessaoBuscada = 0;
+async function buscarSessaoNova(){
+  if(location.hostname !== HOST_NOVO || Date.now() - _sessaoBuscada < 30000) return false;
+  _sessaoBuscada = Date.now();
+  try{
+    const r = await fetch("/api/sessao", { credentials:"same-origin", cache:"no-store" });
+    const d = await r.json();
+    if(!d || !d.ok || typeof d.token !== "string" || d.token.split(".").length !== 2) return false;
+    try{ sessionStorage.removeItem(KEY); }catch(_){}
+    localStorage.setItem(KEY, JSON.stringify(Object.assign({}, d.sessao || {}, { token: d.token })));
+    S = sessao();
+    return !!(S && S.token);
+  }catch(_){ return false; }
+}
+/* Worker do portal novo. Devolve null quando a tela deve ir ao Apps Script (fora do endereço novo ou chave em "antigo"). */
+async function apiNova(payload){
+  const nome = ACAO_NOVA[payload.action];
+  if(location.hostname !== HOST_NOVO || !nome) return null;
+  const corpo = JSON.stringify(Object.assign({}, payload, { action: nome }));
+  for(let t=1; t<=2; t++){
+    let r, j = null;
+    try{
+      const ctl = new AbortController(), tempo = setTimeout(()=>ctl.abort(), 170000);
+      try{ r = await fetch("/api/acao/"+nome, { method:"POST", credentials:"same-origin", cache:"no-store", signal:ctl.signal,
+        headers:{ "Content-Type":"application/json", "X-Sessao": (S && S.token) || "" }, body:corpo }); }
+      finally{ clearTimeout(tempo); }
+      try{ j = await r.json(); }catch(_){}
+    }catch(e){
+      if(t===2){ const er=new Error(e && e.name==="AbortError" ? "O servidor não respondeu em 3 minutos." : "Sem conexão com o servidor do portal."); er.codigo="SEM_RESPOSTA"; throw er; }
+      await new Promise(ok=>setTimeout(ok,3000)); continue;
+    }
+    if(j && j.usarAntigo) return null;
+    if(r.status===401 && t===1 && await buscarSessaoNova()) continue;      // sessão vencida: pega a nova pela porta e repete
+    if(r.status===401){ try{ localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); }catch(_){} pedirLogin(MSG.SESSAO_INVALIDA);
+      const er=new Error(MSG.SESSAO_INVALIDA); er.codigo="SESSAO_INVALIDA"; throw er; }
+    if(!j){ if(t===1){ await new Promise(ok=>setTimeout(ok,3000)); continue; }
+      const er=new Error("O servidor do portal devolveu erro (HTTP "+r.status+")."); er.codigo="SEM_RESPOSTA"; throw er; }
+    return j;
+  }
+  return null;
+}
 async function apiDireto(payload){
+  const novo = await apiNova(payload);
+  if(novo){
+    if(!novo.ok){ const e=new Error(MSG[novo.erro] || ("Erro do servidor: "+novo.erro)); e.codigo = novo.erro==="SEM_PERMISSAO" ? "SEM_ACESSO" : novo.erro; throw e; }
+    return novo;
+  }
   if(API.indexOf("COLE_AQUI")===0) throw new Error("Falta colar a URL do Apps Script em const API, no index.html.");
   const corpo = JSON.stringify(Object.assign({},payload,{token:S.token}));
   let j, ultimo = "";
@@ -1420,6 +1480,8 @@ $("f-login").onsubmit = async e=>{
 };
 
 /* ---------------- início ---------------- */
+(async ()=>{
+if(!S && location.hostname === HOST_NOVO) await buscarSessaoNova();
 if(!S) pedirLogin("");
 if(S){
   $("u-nome").textContent = S.nome || S.login || "";
@@ -1430,6 +1492,7 @@ if(S){
   }
 }
 pintarHist();
+})();
 </script>
 </body>
 </html>

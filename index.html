@@ -62,6 +62,14 @@ main.wrap{padding:20px 20px 60px}
 .opcoes .campo span{font-size:11px;font-weight:700;color:var(--text3)}
 .opcoes input[type=text]{width:90px;padding:7px 9px;border:1px solid var(--border);border-radius:7px;font:inherit;font-size:13.5px}
 .acoes{margin-left:auto;display:flex;gap:10px;flex-wrap:wrap}
+/* 16/12: OC pelo número, lida no Mais Controle pelo robô do servidor (só no portal novo) */
+.lado{min-width:0}
+.buscaoc{margin-top:10px}
+.buscaoc label{display:block;font-size:12px;font-weight:600;color:var(--text3);margin-bottom:4px}
+.buscaoc .l{display:flex;gap:8px}
+.buscaoc input{flex:1;min-width:0;min-height:44px;padding:8px 11px;border:1px solid var(--border);border-radius:8px;font:inherit;font-size:16px}
+.buscaoc .btn{min-height:44px;white-space:nowrap}
+@media(max-width:820px){.opcoes input[type=text]{font-size:16px;min-height:44px}.acoes .btn{min-height:44px}}
 .btn{background:var(--verde);color:#fff;border:0;border-radius:9px;padding:11px 22px;font:inherit;font-size:14.5px;font-weight:700;cursor:pointer}
 .btn:hover{background:var(--verde-esc)}
 .btn:disabled{background:#b9c7cd;cursor:not-allowed}
@@ -236,6 +244,11 @@ table.tl{width:100%;border-collapse:collapse;font-size:12px}
           <b>Arraste a OC aqui</b><span>ou clique para escolher · PDF, JPG ou PNG</span>
         </div>
         <input type="file" id="f-OC" accept="application/pdf,image/jpeg,image/png,image/webp,.pdf" multiple class="esconde">
+        <div class="buscaoc esconde" id="buscaoc">
+          <label for="oc-num">ou só o número da OC — o portal busca no Mais Controle</label>
+          <div class="l"><input type="text" id="oc-num" size="8" inputmode="numeric" autocomplete="off" maxlength="14" placeholder="Nº da OC">
+            <button class="btn sec2" id="b-oc" type="button">Buscar OC</button></div>
+        </div>
         <ul class="arqs" id="l-OC"></ul>
       </div>
       <div class="lado">
@@ -297,7 +310,8 @@ const PORTAL_API = "https://script.google.com/macros/s/AKfycbwvMnVHZd7y5k-GP8_Dg
    (POST /api/acao/confNf*, sessão no cabeçalho X-Sessao, IA da OpenAI com o modelo numa variável do Worker).
    O Apps Script acima só é usado no github.io ou se o Worker mandar voltar (chave da ação em "antigo"). */
 const HOST_NOVO = "portal.moraisengenhariaeconstrucao.com";
-const ACAO_NOVA = { extrair:"confNfExtrair", parear:"confNfParear", depara_buscar:"confNfDeparaBuscar", depara_salvar:"confNfDeparaSalvar" };
+const ACAO_NOVA = { extrair:"confNfExtrair", parear:"confNfParear", depara_buscar:"confNfDeparaBuscar", depara_salvar:"confNfDeparaSalvar",
+  oc_buscar:"confNfOcBuscar", oc_ver:"confNfOcVer" };
 const CHAVE  = "CONFERÊNCIA DE NF";             // opção da coluna ACESSOS do banco LOGINS
 const MAX_PAG = 15;
 const PARALELO = 3;                             // páginas lidas ao mesmo tempo
@@ -363,7 +377,19 @@ const MSG = {
   OPENAI_OCUPADA: "A OpenAI está sobrecarregada agora. Tente de novo em um minuto.",
   MODELO_INVALIDO: "O modelo de IA configurado saiu de linha ou não existe para essa chave. Avise o ADM (no portal novo: variável CONF_NF_MODELO do Worker).",
   RESPOSTA_CORTADA: "O documento é grande demais para uma leitura. Separe as páginas em mais de um arquivo.",
-  ARQUIVO_VAZIO: "Não consegui tirar nada do arquivo."
+  ARQUIVO_VAZIO: "Não consegui tirar nada do arquivo.",
+  OC_NUMERO_INVALIDO: "Número de OC inválido: use só os números.",
+  OC_FILA_FECHADA: "A busca no Mais Controle está desligada agora. Anexe o PDF da OC.",
+  OC_FILA_CHEIA: "Há buscas demais esperando o servidor. Anexe o PDF da OC ou tente em alguns minutos.",
+  OC_BUSCA_NAO_EXISTE: "A busca da OC se perdeu. Clique em Buscar OC de novo."
+};
+/* respostas do robô que busca a OC no Mais Controle */
+const MSG_OC = {
+  OC_NAO_ACHADA: "não achei essa OC no Mais Controle — confira o número ou anexe o PDF",
+  OC_SEM_ITENS: "a OC veio sem itens do Mais Controle — anexe o PDF da OC",
+  SEM_RESPOSTA: "o servidor do escritório não respondeu — anexe o PDF da OC",
+  PORTEIRO_FORA: "o Mais Controle do servidor está desconectado — anexe o PDF da OC",
+  FILA_FECHADA: "a busca no Mais Controle está desligada — anexe o PDF da OC"
 };
 /* Fila: no máximo 2 chamadas ao Apps Script ao mesmo tempo, somando OC e NF.
    Chamada demais de uma vez faz o Google devolver página de erro (404 do
@@ -423,7 +449,7 @@ async function apiNova(payload){
 async function apiDireto(payload){
   const novo = await apiNova(payload);
   if(novo){
-    if(!novo.ok){ const e=new Error(MSG[novo.erro] || ("Erro do servidor: "+novo.erro)); e.codigo = novo.erro==="SEM_PERMISSAO" ? "SEM_ACESSO" : novo.erro; throw e; }
+    if(!novo.ok){ const e=new Error(MSG[novo.erro] || ("Erro do servidor: "+novo.erro+(novo.detalhe?" — "+novo.detalhe:""))); e.codigo = novo.erro==="SEM_PERMISSAO" ? "SEM_ACESSO" : novo.erro; throw e; }
     return novo;
   }
   if(API.indexOf("COLE_AQUI")===0) throw new Error("Falta colar a URL do Apps Script em const API, no index.html.");
@@ -469,6 +495,35 @@ function adicionar(lado, files){
     ARQ[lado].push({ id:++seq, file:f, nome:f.name, tipo:tp, estado:"novo", doc:null, erro:"", modo:"" });
   }
   listar(lado);
+}
+/* 16/12 — OC pelo número: o portal pede ao robô do servidor, que lê a OC no Mais Controle (1 a 2 minutos) e devolve
+   os itens no mesmo formato da leitura do PDF. O anexo do PDF continua valendo do mesmo jeito. */
+const ESPERA_OC_MS = 4000;
+function buscarOc(){
+  const campo = $("oc-num"), n = (campo.value||"").replace(/\D/g,"").replace(/^0+/,"");
+  if(!n){ toast("Digite o número da OC."); campo.focus(); return null; }
+  const ja = ARQ.OC.find(a=>a.tipo==="mc" && a.numero===n && a.estado!=="erro");
+  if(ja) return ja;
+  const a = { id:++seq, tipo:"mc", numero:n, nome:"OC "+n, estado:"lendo", doc:null, erro:"", modo:"pedindo…" };
+  ARQ.OC.push(a); listar("OC"); campo.value="";
+  const vivo = () => ARQ.OC.indexOf(a)>=0;
+  a.prom = (async ()=>{
+    try{
+      const j = await apiDireto({action:"oc_buscar", numero:n});
+      if(j.aviso) toast("Servidor do escritório"+j.aviso+". Se demorar, anexe o PDF da OC.");
+      while(vivo()){
+        const v = await apiDireto({action:"oc_ver", id:j.id});
+        if(v.situacao==="FEITO"){ a.doc=normDoc(v.doc, a.nome); a.estado="ok"; a.modo="Mais Controle"; break; }
+        if(v.situacao==="ERRO"){ a.estado="erro"; a.erro=MSG_OC[v.erro] || ("não consegui buscar a OC ("+v.erro+") — anexe o PDF"); break; }
+        a.modo = "buscando"+(v.esperaS?" · "+v.esperaS+" s":"…");
+        if(vivo()) listar("OC");
+        await new Promise(ok=>setTimeout(ok, ESPERA_OC_MS));
+      }
+    }catch(e){ a.estado="erro"; a.erro=e.message||String(e); }
+    if(vivo()) listar("OC");
+    return a;
+  })();
+  return a;
 }
 function listar(lado){
   $("l-"+lado).innerHTML = ARQ[lado].map(a => {
@@ -1148,6 +1203,7 @@ function botaoConferir(rodando){
   b.disabled=!!rodando; b.textContent = rodando ? "Conferindo…" : "Conferir";
 }
 async function conferir(){
+  if(!ARQ.OC.length && $("oc-num").value.trim() && !$("buscaoc").classList.contains("esconde")) buscarOc();
   if(!ARQ.OC.length || !ARQ.NF.length){ progresso("Coloque pelo menos um arquivo de cada lado: a ordem de compra e a nota fiscal.", true); return; }
   const minha = ++RODADA, atual = () => minha===RODADA;
   botaoConferir(true);
@@ -1156,8 +1212,8 @@ async function conferir(){
        foi clicado — trocar arquivos no meio não mistura com esta rodada. */
     const meus = { OC: ARQ.OC.slice(), NF: ARQ.NF.slice() };
     const pend=[];
-    ["OC","NF"].forEach(l=>meus[l].forEach(a=>{ if(a.estado!=="ok") pend.push(lerArquivo(l,a)); }));
-    if(pend.length){ progresso("Lendo "+pend.length+" arquivo(s)… cada página é lida separada; nota escaneada leva mais."); await Promise.all(pend); }
+    ["OC","NF"].forEach(l=>meus[l].forEach(a=>{ if(a.estado!=="ok") pend.push(a.tipo==="mc" ? (a.prom||Promise.resolve(a)) : lerArquivo(l,a)); }));
+    if(pend.length){ progresso((meus.OC.some(a=>a.tipo==="mc"&&a.estado!=="ok") ? "Buscando a OC no Mais Controle (1 a 2 minutos) e lendo a nota… " : "")+"Lendo "+pend.length+" arquivo(s)… cada página é lida separada; nota escaneada leva mais."); await Promise.all(pend); }
     if(!atual()) return;
     const erros=[...meus.OC,...meus.NF].filter(a=>a.estado!=="ok");
     if(erros.length){ progresso("Não consegui ler: "+erros.map(a=>a.nome+" — "+(a.erro||"a leitura não terminou, clique em Conferir de novo")).join(" · "), true); return; }
@@ -1461,6 +1517,9 @@ $("b-hist-limpar").onclick=()=>{ localStorage.removeItem(HIST_KEY); pintarHist()
   z.ondrop=e=>{ e.preventDefault(); z.classList.remove("sobre"); adicionar(l, e.dataTransfer.files); };
 });
 $("b-conferir").onclick=conferir;
+$("b-oc").onclick=()=>{ buscarOc(); };
+$("oc-num").onkeydown=e=>{ if(e.key==="Enter"){ e.preventDefault(); buscarOc(); } };
+if(location.hostname === HOST_NOVO) $("buscaoc").classList.remove("esconde");
 $("b-limpar").onclick=()=>{ RODADA++; botaoConferir(false); ARQ.OC=[]; ARQ.NF=[]; listar("OC"); listar("NF"); R=null; render(); progresso(""); window.scrollTo({top:0,behavior:"smooth"}); };
 
 /* ---------------- login (quando esta aba não tem a sessão do portal) ---------------- */

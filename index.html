@@ -377,8 +377,8 @@ async function api(payload){
 }
 /* Sessão do portal novo: quem passou pela porta da Cloudflare recebe a sessão do /api/sessao (como nas RAS). */
 let _sessaoBuscada = 0;
-async function buscarSessaoNova(){
-  if(location.hostname !== HOST_NOVO || Date.now() - _sessaoBuscada < 30000) return false;
+async function buscarSessaoNova(forcar){
+  if(location.hostname !== HOST_NOVO || (!forcar && Date.now() - _sessaoBuscada < 30000)) return false;
   _sessaoBuscada = Date.now();
   try{
     const r = await fetch("/api/sessao", { credentials:"same-origin", cache:"no-store" });
@@ -408,6 +408,9 @@ async function apiNova(payload){
       await new Promise(ok=>setTimeout(ok,3000)); continue;
     }
     if(j && j.usarAntigo) return null;
+    /* 16/12 — acesso dado depois do login: a sessão guardada no aparelho ainda não tem "CONFERÊNCIA DE NF".
+       Pega a sessão nova pela porta (lida na hora no LOGINS) e repete uma vez, como o Apps Script fazia. */
+    if(j && j.erro==="SEM_PERMISSAO" && t===1 && await buscarSessaoNova(true)) continue;
     if(r.status===401 && t===1 && await buscarSessaoNova()) continue;      // sessão vencida: pega a nova pela porta e repete
     if(r.status===401){ try{ localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); }catch(_){} pedirLogin(MSG.SESSAO_INVALIDA);
       const er=new Error(MSG.SESSAO_INVALIDA); er.codigo="SESSAO_INVALIDA"; throw er; }
